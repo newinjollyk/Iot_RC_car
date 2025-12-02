@@ -1,0 +1,291 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>RC Car Control + Video (Mobile)</title>
+<style>
+  :root {
+    font-family: system-ui, sans-serif;
+    --btn-size: 50px;
+    --edge-offset: 5%;
+    --pad: 10px;
+    --opacity: 0.28;
+    --opacity-active: 0.6;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    background: #000;
+    color: #fff;
+    overflow: hidden;
+  }
+
+  /* Top connection bar */
+  .topbar {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    z-index: 20;
+  }
+  .topbar label {
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: #0009;
+    padding: 4px 6px;
+    border-radius: 8px;
+  }
+  .topbar input {
+    padding: 4px 6px;
+    border-radius: 6px;
+    border: none;
+    min-width: 90px;
+  }
+  #connect {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: none;
+    background: #1f6fff;
+    color: #fff;
+    font-size: 13px;
+  }
+  .pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: #ffebeecc;
+    color: #c62828;
+    white-space: nowrap;
+  }
+  .pill.ok {
+    background: #e8f5e9cc;
+    color: #2e7d32;
+  }
+
+  /* Video fills screen */
+  .video-wrap {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+  }
+  .video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+  }
+
+  /* HUD for throttle/steer */
+  .hud {
+    position: fixed;
+    bottom: 50%;
+    left: 50%;
+    transform: translate(-50%, 120px);
+    background: #0009;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    z-index: 15;
+    text-align: center;
+  }
+
+  /* Control buttons */
+  .btn {
+    width: var(--btn-size);
+    height: var(--btn-size);
+    border-radius: 999px;
+    border: 2px solid #ffffffaa;
+    background: #ffffff00;   /* transparent */
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-weight: 700;
+    font-size: 20px;
+    opacity: var(--opacity);
+    user-select: none;
+    touch-action: none;
+  }
+  .btn.active {
+    opacity: var(--opacity-active);
+  }
+
+  /* Left side: FWD/BACK vertical */
+  .stack-left {
+    position: fixed;
+    bottom: var(--pad);
+    left: var(--edge-offset);
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad);
+    z-index: 10;
+  }
+
+  /* Right side: LEFT/RIGHT horizontal */
+  .stack-right {
+    position: fixed;
+    bottom: var(--pad);
+    right: var(--edge-offset);
+    display: flex;
+    flex-direction: row;
+    gap: var(--pad);
+    z-index: 10;
+  }
+</style>
+
+<div class="topbar">
+  <label>Pi Host/IP:
+    <input id="host" placeholder="e.g. 100.97.115.68">
+  </label>
+  <label>Control Port:
+    <input id="port" value="8675" size="6">
+  </label>
+  <button id="connect">Connect</button>
+  <span id="ws_state" class="pill">WS: disconnected</span>
+</div>
+
+<div class="video-wrap">
+  <!-- HARD-CODED to working Tailscale IP & port -->
+  <img id="video" class="video"
+       src="http://100.97.115.68:5000/stream.mjpg"
+       alt="Video stream (MJPEG)">
+</div>
+
+<div class="hud">
+  Throttle: <span id="hud_th">0</span>% |
+  Steer: <span id="hud_st">0</span>%
+</div>
+
+<!-- LEFT BOTTOM: FWD / BACK -->
+<div class="stack-left">
+  <div id="btn-fwd"  class="btn">F</div>
+  <div id="btn-back" class="btn">B</div>
+</div>
+
+<!-- RIGHT BOTTOM: LEFT / RIGHT -->
+<div class="stack-right">
+  <div id="btn-left"  class="btn">L</div>
+  <div id="btn-right" class="btn">R</div>
+</div>
+
+<script>
+  const host = document.getElementById('host');
+  const port = document.getElementById('port');
+  const connectBtn = document.getElementById('connect');
+  const wsState = document.getElementById('ws_state');
+
+  const btnFwd   = document.getElementById('btn-fwd');
+  const btnBack  = document.getElementById('btn-back');
+  const btnLeft  = document.getElementById('btn-left');
+  const btnRight = document.getElementById('btn-right');
+
+  const hudTh  = document.getElementById('hud_th');
+  const hudSt  = document.getElementById('hud_st');
+
+  let ws = null;
+  let throttle = 0, steer = 0;
+  let sendTimer = null;
+
+  function updateHud() {
+    hudTh.textContent = throttle.toFixed(0);
+    hudSt.textContent = steer.toFixed(0);
+  }
+
+  function setWSStatus(ok) {
+    wsState.textContent = ok ? 'WS: connected' : 'WS: disconnected';
+    wsState.classList.toggle('ok', ok);
+  }
+
+  function normalizeHost(raw) {
+    let h = raw.trim();
+    h = h.replace(/^https?:\/\//i, "");
+    h = h.split("/")[0];
+    return h;
+  }
+
+  function wsUrl() {
+    const h = normalizeHost(host.value);
+    const p = port.value.trim() || "8675";
+    return `ws://${h}:${p}`;
+  }
+
+  function connect() {
+    const h = normalizeHost(host.value);
+    if (!h) {
+      alert("Please enter Pi Tailscale IP (e.g. 100.97.115.68)");
+      return;
+    }
+
+    try { if (ws) ws.close(); } catch (e) {}
+    ws = new WebSocket(wsUrl());
+    ws.onopen = () => setWSStatus(true);
+    ws.onclose = () => setWSStatus(false);
+    ws.onerror = () => setWSStatus(false);
+    ws.onmessage = () => {}; // ignore telemetry
+
+    if (sendTimer) clearInterval(sendTimer);
+    sendTimer = setInterval(() => {
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ throttle, steer }));
+    }, 50);
+  }
+
+  connectBtn.onclick = () => {
+    localStorage.setItem('rc_host', host.value.trim());
+    localStorage.setItem('rc_port', port.value.trim());
+    connect();
+  };
+
+  (function restore() {
+    const h = localStorage.getItem('rc_host');
+    const p = localStorage.getItem('rc_port');
+    if (h) host.value = h;
+    if (p) port.value = p;
+  })();
+
+  // prevent scrolling when touching buttons
+  ['touchstart','touchmove','touchend','touchcancel'].forEach(ev=>{
+    document.addEventListener(ev, e => {
+      if (e.target.classList.contains('btn')) e.preventDefault();
+    }, { passive:false });
+  });
+
+  function makeHoldButton(btn, onDown, onUp) {
+    const down = () => {
+      btn.classList.add('active');
+      onDown();
+      updateHud();
+    };
+    const up = () => {
+      btn.classList.remove('active');
+      onUp();
+      updateHud();
+    };
+
+    btn.addEventListener('mousedown', down);
+    btn.addEventListener('mouseup', up);
+    btn.addEventListener('mouseleave', up);
+
+    btn.addEventListener('touchstart', down, { passive:false });
+    btn.addEventListener('touchend', up);
+    btn.addEventListener('touchcancel', up);
+  }
+
+  const TH_STEP = 55;
+  const ST_STEP = 65;
+
+  makeHoldButton(btnFwd,  () => { throttle =  TH_STEP; }, () => { throttle = 0; });
+  makeHoldButton(btnBack, () => { throttle = -TH_STEP; }, () => { throttle = 0; });
+  makeHoldButton(btnLeft, () => { steer    = -ST_STEP; }, () => { steer    = 0; });
+  makeHoldButton(btnRight,() => { steer    =  ST_STEP; }, () => { steer    = 0; });
+
+  updateHud();
+</script>
