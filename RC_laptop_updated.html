@@ -1,0 +1,222 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RC Car Control + Video</title>
+<style>
+  :root { font-family: system-ui, sans-serif; }
+  body { margin: 16px; }
+  .wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; }
+  input[type="range"] { width: 280px; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+  .ok { background:#e8f5e9; color:#2e7d32; }
+  .bad { background:#ffebee; color:#c62828; }
+  .video { width: 100%; max-height: 60vh; object-fit: contain; background:#000; }
+  .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#f3f4f6; border:1px solid #e5e7eb; border-radius:6px; padding:2px 6px; }
+  .hint { color:#666; font-size: 14px; }
+</style>
+
+<div class="wrap">
+  <div class="card">
+    <div class="row">
+      <label>Pi Host/IP:
+        <input id="host" placeholder="e.g 100.66.197.64" size="18">
+      </label>
+      <label>Control Port:
+        <input id="port" value="8675" size="6">
+      </label>
+      <button id="connect">Connect</button>
+      <span id="ws_state" class="pill bad">WS: disconnected</span>
+      <span id="vid_state" class="pill ok">Video: on</span>
+    </div>
+    <div class="row">
+      <button id="neutral">Neutral</button>
+      <button id="brake">Brake</button>
+      <button id="center">Center Steering</button>
+      <span class="hint">Keys: <span class="kbd">↑/↓</span> throttle, <span class="kbd">←/→</span> steer, <span class="kbd">Space</span> brake, <span class="kbd">N</span> neutral</span>
+    </div>
+  </div>
+
+  <!-- 🔥 ONLY NEW ADDITION -->
+  <div class="card">
+    <div class="row">
+      <strong>FWD:</strong> <span id="fwd_display">3</span>
+      <button onclick="setFwd(1)">G1</button>
+      <button onclick="setFwd(2)">G2</button>
+      <button onclick="setFwd(3)">G3</button>
+      <button onclick="setFwd(4)">G4</button>
+      <button onclick="setFwd(5)">G5</button>
+    </div>
+
+    <div class="row">
+      <strong>REV:</strong> <span id="rev_display">1</span>
+      <button onclick="setRev(1)">R1</button>
+      <button onclick="setRev(2)">R2</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <img id="video" class="video"
+         src=""
+         alt="Video stream (MJPEG)">
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label>Throttle: <output id="th_v">0</output>%</label>
+      <input id="th" type="range" min="-100" max="100" value="0" step="0.01">
+      <label>Steer: <output id="st_v">0</output>%</label>
+      <input id="st" type="range" min="-100" max="100" value="0" step="1">
+    </div>
+  </div>
+</div>
+
+<script>
+  // ----- UI elements
+  const host = document.getElementById('host');
+  const port = document.getElementById('port');
+  const connectBtn = document.getElementById('connect');
+  const wsState = document.getElementById('ws_state');
+  const th = document.getElementById('th'), st = document.getElementById('st');
+  const thv = document.getElementById('th_v'), stv = document.getElementById('st_v');
+
+  let ws = null;
+  let throttle = 0, steer = 0;
+  let sendTimer = null;
+
+  // 🔥 NEW
+  let fwdGear = 3;
+  let revGear = 1;
+  function startVideo() {
+    const video = document.getElementById("video");
+    const h = host.value.trim();
+
+    if (!h) return;
+
+    video.src = `http://${h}:5000/stream.mjpg?ts=${Date.now()}`;
+  }
+
+  // retry every 2 seconds until it works
+  setInterval(startVideo, 2000);
+  function setWSStatus(ok) {
+    wsState.textContent = ok ? 'WS: connected' : 'WS: disconnected';
+    wsState.className = 'pill ' + (ok ? 'ok' : 'bad');
+  }
+
+  function wsUrl() {
+    const h = host.value.trim();
+    const p = port.value.trim() || '8675';
+    return `ws://${h}:${p}`;
+  }
+
+  function connect() {
+    try { if (ws) { ws.close(); } } catch (e) {}
+    ws = new WebSocket(wsUrl());
+
+    ws.onopen = () => setWSStatus(true);
+    ws.onclose = () => setWSStatus(false);
+    ws.onerror = () => setWSStatus(false);
+
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+
+      // 🔥 NEW
+      if (d.fwdGear !== undefined) {
+        fwdGear = d.fwdGear;
+        document.getElementById("fwd_display").textContent = fwdGear;
+      }
+      if (d.revGear !== undefined) {
+        revGear = d.revGear;
+        document.getElementById("rev_display").textContent = revGear;
+      }
+    };
+
+    if (sendTimer) clearInterval(sendTimer);
+    sendTimer = setInterval(() => {
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ throttle, steer }));
+    }, 50);
+  }
+
+  connectBtn.onclick = connect;
+
+  // 🔥 NEW FUNCTIONS
+  function setFwd(g) {
+    fwdGear = g;
+    document.getElementById("fwd_display").textContent = g;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ fwdGear: g }));
+    }
+  }
+
+  function setRev(g) {
+    revGear = g;
+    document.getElementById("rev_display").textContent = g;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ revGear: g }));
+    }
+  }
+
+  // ----- Sliders (UNCHANGED)
+  function updateSliders() {
+    throttle = Number(th.value);
+    steer = Number(st.value);
+    thv.textContent = throttle;
+    stv.textContent = steer;
+  }
+  th.oninput = updateSliders;
+  st.oninput = updateSliders;
+  updateSliders();
+
+  function sendNow() {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ throttle, steer }));
+    }
+  }
+
+  // Keyboard controls (UNCHANGED)
+  let pressed = new Set();
+  let holdTimer = null;
+
+  function tickHold() {
+    let changed = false;
+    if (pressed.has('UP'))    { throttle = Math.min(100, throttle + 5); changed = true; }
+    if (pressed.has('DOWN'))  { throttle = Math.max(-100, throttle - 5); changed = true; }
+    if (pressed.has('LEFT'))  { steer    = Math.max(-100, steer - 10);   changed = true; }
+    if (pressed.has('RIGHT')) { steer    = Math.min(100,  steer + 10);   changed = true; }
+    if (changed) {
+      th.value = throttle; st.value = steer; updateSliders(); sendNow();
+    }
+  }
+
+  window.addEventListener('keydown', (e) => {
+    const map = { ArrowUp:'UP', ArrowDown:'DOWN', ArrowLeft:'LEFT', ArrowRight:'RIGHT' };
+    if (!(e.key in map)) return;
+    e.preventDefault();
+    const k = map[e.key];
+
+    pressed.add(k);
+    if (!holdTimer) holdTimer = setInterval(tickHold, 60);
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const map = { ArrowUp:'UP', ArrowDown:'DOWN', ArrowLeft:'LEFT', ArrowRight:'RIGHT' };
+    if (!(e.key in map)) return;
+    const k = map[e.key];
+
+    pressed.delete(k);
+
+    if (k === 'UP' || k === 'DOWN') {
+      throttle = 0; th.value = 0; updateSliders(); sendNow();
+    }
+    if (k === 'LEFT' || k === 'RIGHT') {
+      steer = 0; st.value = 0; updateSliders(); sendNow();
+    }
+
+    if (pressed.size === 0 && holdTimer) {
+      clearInterval(holdTimer);
+      holdTimer = null;
+    }
+  });
+</script>

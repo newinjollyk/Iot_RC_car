@@ -1,0 +1,128 @@
+\section*{RC Car Control Server (Raspberry Pi 5)}
+
+This project implements a real-time \textbf{WebSocket-based RC car controller} using a \textbf{Raspberry Pi 5}.  
+The Python server communicates with a web-based client over LAN or Tailscale and provides smooth proportional control of the ESC and steering servo.  
+The system includes safety mechanisms such as a watchdog timer, graceful shutdown, and neutral startup pulses.
+
+\subsection*{Hardware Setup}
+
+\begin{center}
+\begin{tabular}{|l|l|c|}
+\hline
+\textbf{Component} & \textbf{Function} & \textbf{Raspberry Pi GPIO} \\
+\hline
+ESC Signal & Throttle Control & \textbf{GPIO 13} \\
+Servo Signal & Steering Control & \textbf{GPIO 12} \\
+GND & Common Ground (Pi, ESC BEC, Servo) & --- \\
+\hline
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+    \item PWM Frequency: \textbf{50 Hz} (20 ms period)
+    \item Power: 5 V BEC output from ESC (shared with servo)
+    \item Communication: WebSocket (\texttt{port 8675})
+\end{itemize}
+
+\subsection*{Control Mapping}
+
+\begin{center}
+\begin{tabular}{|l|c|c|}
+\hline
+\textbf{Control} & \textbf{Range (\%)} & \textbf{PWM Pulse Width} \\
+\hline
+Throttle & $-100 \rightarrow 0 \rightarrow +100$ & $1400\,\mu s \rightarrow 1500\,\mu s \rightarrow 1650\,\mu s$ \\
+Steering & $-100 \rightarrow 0 \rightarrow +100$ & $600\,\mu s \rightarrow 900\,\mu s \rightarrow 1200\,\mu s$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+    \item Linear proportional mapping for both throttle and steering.
+    \item Neutral pulse (1500\,µs) sent on startup and shutdown.
+\end{itemize}
+
+\subsection*{Safety Features}
+
+\begin{itemize}
+    \item \textbf{Watchdog:} Automatically resets throttle and steering to neutral after \textbf{0.7\,s} of no command.
+    \item \textbf{Graceful Shutdown:} Cleans up GPIO and stops PWM on SIGINT/SIGTERM.
+    \item \textbf{Failsafe Start:} Sends neutral pulse at boot to prevent sudden motion.
+\end{itemize}
+
+\subsection*{Usage}
+
+\begin{verbatim}
+sudo apt install python3-websockets python3-rpi.gpio
+python3 control_server.py
+\end{verbatim}
+
+Connect from a browser or WebSocket client:
+
+\begin{verbatim}
+ws://<pi-ip>:8675
+\end{verbatim}
+
+Example command:
+\begin{verbatim}
+{"throttle": 40, "steer": -20}
+\end{verbatim}
+
+\subsection*{Optional Video Stream}
+
+A separate script (\texttt{video\_server.py}) runs an MJPEG video stream on \texttt{port 5000}.  
+The stream can be embedded into the control interface using:
+
+\begin{verbatim}
+<img src="http://<pi-ip>:5000/stream.mjpg" width="320">
+\end{verbatim}
+
+\subsection*{Auto-Start Configuration (systemd)}
+
+Both servers can be configured to start automatically on boot using \texttt{systemd}.  
+Example service file:
+
+\begin{verbatim}
+[Unit]
+Description=RC Car Control Server
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /home/newin/RC_car/control_server.py
+Restart=always
+User=newin
+
+[Install]
+WantedBy=multi-user.target
+\end{verbatim}
+
+\bigskip
+\noindent
+\textbf{Developed and tested on Raspberry Pi 5 with MG90S servo and Surpass ESC.}
+--------------------------------------------------------------------------------------------------
+\section*{Video Streaming Server (Raspberry Pi 5)}
+
+This Python--Flask application provides real-time \textbf{MJPEG video streaming} from a USB camera connected to the Raspberry Pi~5.  
+It uses OpenCV to capture frames, encodes them as JPEG images, and serves them over HTTP for remote access or embedding into the RC car control interface.
+
+\subsection*{Server Details}
+\begin{itemize}
+    \item \textbf{Port:} 5000
+    \item \textbf{Access URL:} \texttt{http://<pi-ip>:5000/stream.mjpg}
+    \item \textbf{Resolution:} 320~$\times$~240
+    \item \textbf{Frame Rate:} 24~FPS
+    \item \textbf{Encoding:} MJPEG (\texttt{cv2.VideoWriter\_fourcc(*'MJPG')})
+\end{itemize}
+
+\subsection*{Endpoints}
+\begin{itemize}
+    \item \texttt{/} \quad -- Simple preview webpage displaying the live video stream.
+    \item \texttt{/stream.mjpg} \quad -- Continuous MJPEG stream suitable for embedding in web-based control UIs.
+\end{itemize}
+
+\subsection*{Additional Notes}
+\begin{itemize}
+    \item The server automatically releases the camera resource on shutdown.
+    \item Designed for integration with the RC car WebSocket control system running on port~8675.
+    \item Enables live \textbf{first-person view (FPV)} video for remote control and monitoring.
+\end{itemize}
